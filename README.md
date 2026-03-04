@@ -267,14 +267,14 @@ Use the generated public URL in your SendGrid webhook configuration.
 
 ## Booking Flow
 
-![Booking Screenshot](./docs/booking-example.png)
+![Booking Screenshot](./docs/activity.png)
 
 ## Information Flow
 
-![Information Screenshot](./docs/info-example.png)
+![Information Screenshot](./docs/info.png)
 
 ## Escalation Flow
 
-![Escalation Screenshot](./docs/escalation-example.png)
+![Escalation Screenshot](./docs/escalation.png)
 
 ---
