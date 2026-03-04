@@ -295,6 +295,12 @@ body {
   flex-wrap: wrap;
 }
 
+.bubble-meta {
+  font-size: 11px;
+  opacity: 0.7;
+  margin-bottom: 4px;
+}
+
 .wa-img {
   width: 180px;
   height: 120px;

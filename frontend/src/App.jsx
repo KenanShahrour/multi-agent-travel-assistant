@@ -14,7 +14,8 @@ function makeId(prefix = "msg") {
 async function apiCreateSession() {
   const res = await fetch(`${API_BASE}/api/session`, { method: "POST" });
   if (!res.ok) throw new Error("Failed to create session");
-  return res.json(); // session_id 
+  // expected: { session_id, conversation_id }
+  return res.json();
 }
 
 async function apiChat(sessionId, message, messageId) {
@@ -25,15 +26,26 @@ async function apiChat(sessionId, message, messageId) {
       session_id: sessionId,
       message,
       user_id: "user",
-      message_id: messageId, // fix
+      message_id: messageId,
     }),
   });
   if (!res.ok) throw new Error("Chat request failed");
-  return res.json(); // text, images
+  return res.json(); // { text, images }
+}
+
+async function apiPollEvents(conversationId, afterId) {
+  const res = await fetch(
+    `${API_BASE}/api/conversation/${encodeURIComponent(
+      conversationId
+    )}/events?after_id=${afterId}`
+  );
+  if (!res.ok) throw new Error("Events poll failed");
+  return res.json(); // { events: [...] }
 }
 
 export default function App() {
   const [sessionId, setSessionId] = useState(null);
+  const [conversationId, setConversationId] = useState(null);
   const [connecting, setConnecting] = useState(true);
 
   const [input, setInput] = useState("");
@@ -41,13 +53,25 @@ export default function App() {
 
   const bottomRef = useRef(null);
 
+  // last seen conversation_event id from backend
+  const lastEventIdRef = useRef(0);
+
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
         setConnecting(true);
-        const { session_id } = await apiCreateSession();
-        if (mounted) setSessionId(session_id);
+        const data = await apiCreateSession();
+        const { session_id, conversation_id } = data || {};
+
+        if (!session_id) throw new Error("Session response missing session_id");
+        if (!conversation_id) throw new Error("Session response missing conversation_id");
+
+        if (mounted) {
+          setSessionId(session_id);
+          setConversationId(conversation_id);
+          lastEventIdRef.current = 0;
+        }
       } catch (e) {
         console.error(e);
       } finally {
@@ -58,6 +82,72 @@ export default function App() {
       mounted = false;
     };
   }, []);
+
+  // ---- POLLING: fetch supervisor events and inject into chat ----
+  useEffect(() => {
+    if (!conversationId) return;
+
+    let cancelled = false;
+    let timer = null;
+
+    const pollOnce = async () => {
+      const data = await apiPollEvents(conversationId, lastEventIdRef.current);
+      const events = Array.isArray(data?.events) ? data.events : [];
+
+      if (events.length > 0) {
+        // advance cursor robustly (max id)
+        const maxId = events.reduce(
+          (m, e) => (typeof e?.id === "number" ? Math.max(m, e.id) : m),
+          lastEventIdRef.current
+        );
+        lastEventIdRef.current = maxId;
+
+        // Inject SUPERVISOR events (and optionally SYSTEM ones)
+        const injected = events
+          .filter((e) => e && typeof e.id === "number")
+          .filter((e) => e.role === "SUPERVISOR"); // keep strict for now
+
+        if (injected.length > 0) {
+          setMessages((prev) => {
+            const existingEventIds = new Set(
+              prev.map((m) => m.event_id).filter((x) => typeof x === "number")
+            );
+
+            const newMsgs = injected
+              .filter((e) => !existingEventIds.has(e.id))
+              .map((e) => ({
+                id: `evt_${e.id}`,
+                event_id: e.id,
+                role: e.role, // SUPERVISOR
+                text: String(e.content ?? ""),
+                images: [],
+                ticket_id: e.ticket_id ?? null,
+              }));
+
+            return newMsgs.length ? [...prev, ...newMsgs] : prev;
+          });
+        }
+      }
+    };
+
+    const loop = async () => {
+      try {
+        await pollOnce();
+      } catch (e) {
+        // silent: polling errors are OK during dev
+        // console.error(e);
+      } finally {
+        if (!cancelled) timer = setTimeout(loop, 1200);
+      }
+    };
+
+    loop();
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [conversationId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -87,7 +177,6 @@ export default function App() {
       { id: assistantId, role: "ASSISTANT", text: "", images: [], typing: true },
     ]);
 
-    // per-user-message idempotency key (backend buffering + retries)
     const messageId = makeId("msg");
 
     try {
@@ -115,7 +204,6 @@ export default function App() {
   };
 
   const onComposerKeyDown = (e) => {
-    // Enter sends, Shift+Enter adds newline
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       send();
@@ -135,6 +223,17 @@ export default function App() {
     return "row row-system";
   };
 
+  const pollNow = async () => {
+    if (!conversationId) return;
+    try {
+      await apiPollEvents(conversationId, lastEventIdRef.current);
+      // If you want to see it in devtools:
+      // console.log("Polled OK", conversationId, lastEventIdRef.current);
+    } catch (e) {
+      console.error("Poll now failed:", e);
+    }
+  };
+
   return (
     <div className="wa-shell">
       <div className="wa-app">
@@ -144,7 +243,14 @@ export default function App() {
             <div className="wa-title">AllOut Concierge</div>
             <div className="wa-subtitle">
               {connecting ? "Connecting..." : sessionId ? "Online" : "Offline"}
+              {conversationId ? ` • conv: ${conversationId}` : ""}
             </div>
+          </div>
+
+          <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+            <button className="icon-btn" type="button" title="Poll now" onClick={pollNow}>
+              ↻
+            </button>
           </div>
         </div>
 

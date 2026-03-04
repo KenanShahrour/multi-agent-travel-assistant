@@ -4,7 +4,7 @@ import uuid
 from typing import Optional, List, Dict, Any
 
 import httpx
-from fastapi import FastAPI, Form, HTTPException
+from fastapi import FastAPI, Form, HTTPException, Query  # ✅ added Query
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -39,6 +39,7 @@ app.add_middleware(
 # -----------------------------
 class CreateSessionResponse(BaseModel):
     session_id: str
+    conversation_id: str  # ✅ add this so frontend can poll
 
 
 class ChatRequest(BaseModel):
@@ -239,13 +240,17 @@ def health():
 
 
 # -----------------------------
-# Chat API (Option B)
+# Chat API
 # -----------------------------
 @app.post("/api/session", response_model=CreateSessionResponse)
 async def create_session():
     session_id = f"session_{uuid.uuid4().hex[:12]}"
     await adk_ensure_session(user_id=DEFAULT_USER_ID, session_id=session_id)
-    return CreateSessionResponse(session_id=session_id)
+
+    # ✅ simplest: treat conversation_id == session_id everywhere
+    conversation_id = session_id
+
+    return CreateSessionResponse(session_id=session_id, conversation_id=conversation_id)
 
 
 @app.post("/api/chat", response_model=ChatResponse)
@@ -265,22 +270,28 @@ async def chat(req: ChatRequest):
     if turn is None:
         return ChatResponse(text=" ", images=[])
 
-    # IMPORTANT: Only the "flushed" merged text goes to the agent
+    meta = (
+        f"[CONTEXT]"
+        f" conversation_id={turn.session_id}"
+        f" session_id={turn.session_id}"
+        f" turn_id={turn.turn_id}"
+        f" message_ids={','.join(turn.message_ids)}"
+    )
+
+    agent_input = f"{meta}\n{turn.text}"
+
     last_text = await adk_run_sse_get_final_text(
         user_id=req.user_id,
         session_id=req.session_id,
-        message=turn.text,
+        message=agent_input,
     )
 
     payload = normalize_to_ui_contract(last_text)
-
-    # Optional: add metadata (best for debugging/eval)
-    # If you want, extend ChatResponse to include turn_id + timestamps.
     return ChatResponse(**payload)
 
 
 # -----------------------------
-# Supervisor endpoints (existing code)
+# Supervisor endpoints
 # -----------------------------
 @app.get("/supervisor/respond", response_class=HTMLResponse)
 async def supervisor_reply_form(ticket_id: str):
@@ -309,7 +320,6 @@ async def supervisor_reply_submit(
     from_email: str = Form(None),
 ):
     async with AsyncSessionLocal() as session:
-        # One transaction for the whole request (auto commit/rollback)
         async with session.begin():
             esc = await repo.get_escalation_by_ticket_id(session, ticket_id)
             if not esc:
@@ -325,6 +335,7 @@ async def supervisor_reply_submit(
                 provider_message_id=None,
             )
 
+            # ✅ this is the "injection" into the chat stream
             await repo.append_conversation_event(
                 session,
                 conversation_id=esc.conversation_id,
@@ -343,3 +354,17 @@ async def supervisor_reply_submit(
       </body>
     </html>
     """
+
+
+# -----------------------------
+# Polling endpoint for frontend
+# -----------------------------
+@app.get("/api/conversation/{conversation_id}/events")
+async def get_conversation_events(conversation_id: str, after_id: int = Query(0)):
+    async with AsyncSessionLocal() as session:
+        events = await repo.get_conversation_events_after_id(
+            session=session,
+            conversation_id=conversation_id,
+            after_id=after_id,
+        )
+    return {"events": events}

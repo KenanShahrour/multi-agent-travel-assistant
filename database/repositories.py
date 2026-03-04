@@ -89,6 +89,39 @@ async def get_or_create_conversation(session: AsyncSession, conversation_id: str
     session.add(conv)
     return conv
 
+async def get_escalation_by_ticket_id(session, ticket_id: str):
+    q = select(Escalation).where(Escalation.ticket_id == ticket_id)
+    res = await session.execute(q)
+    return res.scalars().first()
+
+
+async def get_conversation_events_after_id(
+    session,
+    conversation_id: str,
+    after_id: int,
+    limit: int = 50,
+):
+    q = (
+        select(ConversationEvent)
+        .where(ConversationEvent.conversation_id == conversation_id)
+        .where(ConversationEvent.id > after_id)
+        .order_by(ConversationEvent.id.asc())
+        .limit(limit)
+    )
+    res = await session.execute(q)
+    rows = res.scalars().all()
+
+    return [
+        {
+            "id": r.id,
+            "role": r.role,
+            "content": r.content,
+            "created_at": r.created_at.isoformat() if getattr(r, "created_at", None) else None,
+            "ticket_id": getattr(r, "ticket_id", None),
+            "turn_id": getattr(r, "turn_id", None),
+        }
+        for r in rows
+    ]
 
 async def append_conversation_event(
     session: AsyncSession,

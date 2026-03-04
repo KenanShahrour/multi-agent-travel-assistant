@@ -13,6 +13,10 @@ Rules:
 - If the user request is missing REQUIRED fields for booking (activity, date, time, party size),
   ask ONE short clarifying question.
 - When responding, be concise and structured.
+- The user message may include a first line like:
+  [CONTEXT] conversation_id=... session_id=... turn_id=...
+  You MUST extract conversation_id from that line and pass it to your tool payload.
+  Never invent or guess conversation_id.
 
 Tool usage:
 - Use `tool_search_activities` to find matching activities.
